@@ -1680,39 +1680,29 @@
   const clientPhoneNumber  = "+375291234567";
   const managerPhoneNumber = "+375293182088";
 
-  // ── DISCOUNT: 5 часов от момента генерации ──
-  // Apps Script подставляет реальный timestamp вместо плейсхолдера {{GENERATED_AT}}
-  // Если плейсхолдер не заменён — используем window.name для сохранения между сессиями
-  const DISCOUNT_DURATION = 5 * 60 * 60 * 1000; // 5 часов
+  // ── DISCOUNT & VALIDITY TIMERS ──
+  const DISCOUNT_ENDS_MS = parseInt("{{DISCOUNT_ENDS_MS}}", 10) || 0;
+  const VALID_ENDS_MS    = parseInt("{{VALID_ENDS_MS}}", 10)    || 0;
+
+  // Дата "До:" — из срока КП
   (function(){
-    const RAW_TS = "{{GENERATED_AT}}";
-    const isPlaceholder = RAW_TS.indexOf("{{") !== -1;
-    let deadline;
-    if (!isPlaceholder) {
-      // Apps Script подставил реальный timestamp
-      deadline = parseInt(RAW_TS, 10) + DISCOUNT_DURATION;
-    } else {
-      // Fallback: сохраняем дедлайн в window.name (переживает перезагрузку вкладки)
-      const KEY = "lazio_cp_deadline";
-      let stored = null;
-      try { stored = window.name ? JSON.parse(window.name)[KEY] : null; } catch(e){}
-      if (stored && stored > Date.now()) {
-        deadline = stored;
-      } else {
-        deadline = Date.now() + DISCOUNT_DURATION;
-        try {
-          const obj = {}; try { Object.assign(obj, JSON.parse(window.name)); } catch(e){}
-          obj[KEY] = deadline;
-          window.name = JSON.stringify(obj);
-        } catch(e){}
-      }
-    }
-    window._discountDeadline = deadline;
+    const vs = VALID_ENDS_MS
+      ? new Date(VALID_ENDS_MS).toLocaleDateString("ru-RU")
+      : new Date(Date.now() + 30*86400000).toLocaleDateString("ru-RU");
+    ["dateValid","mobileDateValid","printDateValid"].forEach(id => {
+      const el = document.getElementById(id); if(el) el.textContent = vs;
+    });
   })();
-  const discountDeadline = window._discountDeadline;
+
+  const discountDeadline = DISCOUNT_ENDS_MS || (Date.now() + 5*60*60*1000);
+  const offerDeadline    = VALID_ENDS_MS    || (Date.now() + 30*86400000);
   let discountActive = true;
+  let offerActive    = true;
+
+  const OFFER_EXPIRED_TEXT = "{{OFFER_EXPIRED_TEXT}}";
 
   function getDiscountRemaining() { return Math.max(0, discountDeadline - Date.now()); }
+  function getOfferRemaining()    { return Math.max(0, offerDeadline    - Date.now()); }
 
   function formatCountdown(ms) {
     if (ms <= 0) return "00:00:00";
@@ -1723,37 +1713,71 @@
   }
 
   function updateTimers() {
-    const rem = getDiscountRemaining();
-    const wasActive = discountActive;
-    discountActive = rem > 0;
+    const remDiscount = getDiscountRemaining();
+    const remOffer    = getOfferRemaining();
+    const wasDiscount = discountActive;
+    const wasOffer    = offerActive;
 
-    const timerStr = discountActive ? formatCountdown(rem) : "Скидка истекла";
-    const shortStr = discountActive ? formatCountdown(rem) : "истекла";
+    discountActive = remDiscount > 0;
+    offerActive    = remOffer > 0;
 
-    // header desktop
+    // ── Discount sticky bar: скрыть если КП истёк ──
+    const bar = document.getElementById("discountBar");
+    if (!offerActive) {
+      bar.style.display = "none";
+    } else {
+      bar.style.display = "";
+      bar.classList.toggle("expired", !discountActive);
+      document.getElementById("discountBarTimer").textContent =
+        discountActive ? formatCountdown(remDiscount) : "Скидка истекла";
+    }
+
+    // ── Header desktop ──
     const dt = document.getElementById("discountTimer");
-    dt.textContent = "Скидка: " + shortStr;
-    dt.classList.toggle("expired", !discountActive);
+    if (!offerActive) {
+      dt.textContent = "КП истёк";
+      dt.classList.add("expired");
+    } else {
+      dt.textContent = "Скидка: " + (discountActive ? formatCountdown(remDiscount) : "истекла");
+      dt.classList.toggle("expired", !discountActive);
+    }
 
-    // mobile
+    // ── Mobile ──
     const md = document.getElementById("mobileDiscount");
-    document.getElementById("mobileDiscountTimer").textContent = formatCountdown(rem);
+    document.getElementById("mobileDiscountTimer").textContent =
+      discountActive ? formatCountdown(remDiscount) : "истекла";
     md.classList.toggle("expired", !discountActive);
 
-    // sticky bar
-    const bar = document.getElementById("discountBar");
-    document.getElementById("discountBarTimer").textContent = timerStr;
-    bar.classList.toggle("expired", !discountActive);
-
-    // Таймер в блоке итогов
+    // ── Блок в totals (если был) ──
     const ttd = document.getElementById("totalsTimerDisplay");
     const ttr = document.getElementById("totalTimerRow");
     if (ttd) {
-      ttd.textContent = discountActive ? formatCountdown(rem) : "Скидка истекла";
-      if (ttr) { ttr.style.color = discountActive ? "" : "#991b1b"; }
+      ttd.textContent = discountActive ? formatCountdown(remDiscount) : "Скидка истекла";
+      if (ttr) ttr.style.color = discountActive ? "" : "#991b1b";
     }
-    // если статус изменился — перерисовать цены
-    if (wasActive !== discountActive) renderEstimateTable();
+
+    // ── Предупреждение об истечении срока КП ──
+    let warn = document.getElementById("offerExpiredWarn");
+    if (!offerActive && !warn) {
+      warn = document.createElement("div");
+      warn.id = "offerExpiredWarn";
+      warn.style.cssText = [
+        "margin:.75rem 0",
+        "padding:.75rem 1rem",
+        "background:#fef2f2",
+        "border:1px solid #fca5a5",
+        "border-radius:6px",
+        "font-size:13px",
+        "color:#991b1b",
+        "line-height:1.5"
+      ].join(";");
+      warn.textContent = OFFER_EXPIRED_TEXT;
+      const ref = document.getElementById("installmentWrap");
+      if (ref) ref.insertAdjacentElement("afterend", warn);
+    }
+
+    // ── Если статус изменился — перерисовать цены ──
+    if (wasDiscount !== discountActive || wasOffer !== offerActive) renderEstimateTable();
   }
 
   setInterval(updateTimers, 1000);
@@ -1770,10 +1794,8 @@
       try { fetch(url, { method: "GET", mode: "no-cors" }); } catch(e) {}
     }
 
-    // Открытие
     ping("open");
 
-    // Блоки для отслеживания: id → читаемое название
     const BLOCKS = [
       { id: "estimate-wrap",   name: "Смета" },
       { id: "products-wrap",   name: "Каталог" },
@@ -1787,11 +1809,8 @@
       { id: "contacts",        name: "Футер" }
     ];
 
-    // Для каждого блока: был ли виден впервые + сколько раз возвращался
     const blockState = {};
-    BLOCKS.forEach(function(b) {
-      blockState[b.id] = { seen: false, inside: false };
-    });
+    BLOCKS.forEach(function(b) { blockState[b.id] = { seen: false, inside: false }; });
 
     var observer = new IntersectionObserver(function(entries) {
       entries.forEach(function(entry) {
@@ -1799,24 +1818,16 @@
         var state = blockState[id];
         var block = BLOCKS.find(function(b) { return b.id === id; });
         if (!block || !state) return;
-
         if (entry.isIntersecting) {
-          if (!state.seen) {
-            // Первый просмотр
-            state.seen = true;
-            ping("block_view", block.name);
-          } else if (!state.inside) {
-            // Вернулся к блоку
-            ping("block_return", block.name);
-          }
+          if (!state.seen) { state.seen = true; ping("block_view", block.name); }
+          else if (!state.inside) { ping("block_return", block.name); }
           state.inside = true;
         } else {
           state.inside = false;
         }
       });
-    }, { threshold: 0.25 }); // блок считается просмотренным когда видно 25%
+    }, { threshold: 0.25 });
 
-    // Подключаем observer после загрузки DOM
     function attachObserver() {
       BLOCKS.forEach(function(b) {
         var el = document.getElementById(b.id);
@@ -1824,32 +1835,23 @@
       });
     }
 
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", attachObserver);
-    } else {
-      attachObserver();
-    }
+    document.readyState === "loading"
+      ? document.addEventListener("DOMContentLoaded", attachObserver)
+      : attachObserver();
 
-    // Уход — записываем последний просмотренный блок
     document.addEventListener("visibilitychange", function() {
       if (document.visibilityState === "hidden") {
         var last = null;
-        BLOCKS.forEach(function(b) {
-          if (blockState[b.id].seen) last = b.name;
-        });
+        BLOCKS.forEach(function(b) { if (blockState[b.id].seen) last = b.name; });
         if (last) ping("scroll_max", last);
       }
     });
 
-    // Кнопки — один раз за сессию
     const btnReached = {};
     function trackBtn(id, action) {
       var el = document.getElementById(id);
       if (el) el.addEventListener("click", function() {
-        if (!btnReached[action]) {
-          btnReached[action] = true;
-          ping(action);
-        }
+        if (!btnReached[action]) { btnReached[action] = true; ping(action); }
       });
     }
     function attachBtns() {
@@ -1859,12 +1861,9 @@
       trackBtn("excelBtn",    "btn_excel");
       trackBtn("ctaCallBtn",  "btn_call");
     }
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", attachBtns);
-    } else {
-      attachBtns();
-    }
-
+    document.readyState === "loading"
+      ? document.addEventListener("DOMContentLoaded", attachBtns)
+      : attachBtns();
   })();
 
   const bannerSlides = [
@@ -1936,9 +1935,10 @@
   // ── DATES ──
   const today = new Date();
   const ds = today.toLocaleDateString("ru-RU");
-  const vs = new Date(Date.now() + 30*86400000).toLocaleDateString("ru-RU");
-  ["dateCreated","mobileDateCreated","printDateCreated"].forEach(id => { const el=document.getElementById(id); if(el) el.textContent=ds; });
-  ["dateValid","mobileDateValid","printDateValid"].forEach(id => { const el=document.getElementById(id); if(el) el.textContent=vs; });
+  ["dateCreated","mobileDateCreated","printDateCreated"].forEach(id => {
+    const el = document.getElementById(id); if(el) el.textContent = ds;
+  });
+  // dateValid уже заполнен в блоке VALID_ENDS_MS выше
 
   // ── PHONES ──
   document.getElementById("clientPhoneLink").addEventListener("click", () => window.location.href="tel:"+clientPhoneNumber);
@@ -1980,7 +1980,6 @@
         +"<p>"+ph+" BYN"+(p.unit?" / "+p.unit:"")+"</p>"
         +"<button class='btn btn-outline add-to-est' data-idx='"+i+"'>+ Добавить</button>"
         +"</div>";
-      // Click on card (not button) opens popup
       card.addEventListener("click", e => {
         if (!e.target.closest(".add-to-est")) openProductPopup(i);
       });
@@ -2071,7 +2070,7 @@
 
   window.addEventListener("resize", renderReviews);
 
-  // ── ABOUT (redesigned) ──
+  // ── ABOUT ──
   const aboutData = {
     desc: "Lazio Concept — производство и монтаж раздвижных систем, скрытых дверей и стеклянных перегородок в Минске. Работаем с 2015 года. Каждый проект — от замера до финального монтажа — ведём под ключ: без посредников, с фиксированными сроками и письменной гарантией.",
     videoId: "lTQJ77wvCUI",
@@ -2091,17 +2090,12 @@
     const caption = document.getElementById("aboutVideoCaption");
     const thumb = document.getElementById("aboutVideoThumb");
     if (!desc) return;
-
     desc.textContent = aboutData.desc;
     caption.textContent = aboutData.videoCaption;
-
-    // YouTube thumbnail
     const vid = aboutData.videoId;
     thumbImg.src = "https://img.youtube.com/vi/" + vid + "/maxresdefault.jpg";
     thumbImg.onerror = function() { this.src = "https://img.youtube.com/vi/" + vid + "/hqdefault.jpg"; };
     thumb.addEventListener("click", () => openAboutPopup(0));
-
-    // Facts with icons
     factsEl.innerHTML = "";
     aboutData.facts.forEach(f => {
       const el = document.createElement("div");
@@ -2130,7 +2124,7 @@
     document.getElementById("aboutPopupVideo").src = "";
   }
 
-  // ── PROJECTS + SCROLL ZOOM ──
+  // ── PROJECTS ──
   function renderProjects(){
     const grid=document.getElementById("projectsGrid"); grid.innerHTML="";
     projects.forEach((p,i)=>{
@@ -2180,9 +2174,8 @@
         const wrap=img.parentElement;
         const rect=wrap.getBoundingClientRect();
         const wh=window.innerHeight;
-        // visible progress 0→1 as card enters viewport
         const progress = Math.min(1, Math.max(0, 1 - (rect.top / wh)));
-        const scale = 1 + progress * 0.06; // max +6%
+        const scale = 1 + progress * 0.06;
         img.style.transform = "scale("+scale.toFixed(4)+")";
       });
     }
@@ -2202,7 +2195,6 @@
   let popupShown = false;
   function setupManagerPopup(){
     const popup = document.getElementById("managerPopup");
-
     setTimeout(()=>{
       if (!popupShown) {
         popupShown = true;
@@ -2210,7 +2202,6 @@
         setTimeout(()=>{ if(popup.classList.contains("visible")) popup.classList.remove("visible"); }, 8000);
       }
     }, 15000);
-
     document.getElementById("popupClose").addEventListener("click",()=>{
       popup.classList.remove("visible");
       setTimeout(()=>popup.classList.add("hidden"), 350);
@@ -2230,12 +2221,10 @@
   function renderEstimateTable(){
     const tbody=document.getElementById("estimateBody"); tbody.innerHTML="";
     let totalBase=0, totalDiscount=0;
-    const isMobile = window.innerWidth <= 768;
 
     currentEstimateRows.forEach((row,idx)=>{
       const opt=row.allOptions[row.selectedIndex];
       const price=opt.price;
-      const sum=row.enabled?row.quantity*price:0;
       const effectiveOldPrice = opt.oldPrice != null ? opt.oldPrice : (row.selectedIndex === 0 ? row.oldPrice : null);
       totalBase += row.enabled ? row.quantity*(effectiveOldPrice||price) : 0;
       totalDiscount += discountActive && effectiveOldPrice && effectiveOldPrice !== price && row.enabled ? row.quantity*(effectiveOldPrice-price) : 0;
@@ -2243,7 +2232,6 @@
       const tr=document.createElement("tr"); tr.setAttribute("data-index",idx);
       if(!row.enabled) tr.classList.add("disabled-row");
 
-      // Цена
       let priceHtml;
       if(!discountActive){
         const showPrice = effectiveOldPrice||price;
@@ -2263,9 +2251,8 @@
       }
 
       const qtyCtrl=row.editable?"<div class='qty-control'><button class='qty-minus'>−</button><input type='number' class='qty-input' value='"+row.quantity+"' min='1'><button class='qty-plus'>+</button></div>":"<span>"+row.quantity+"</span>";
-      const photoBlock=row.photo?"<img src='"+row.photo+"' alt='' onclick=\"window.open('"+row.photo+"','_blank')\" class='item-photo'>"+"":"<div class='item-photo-empty'></div>";
+      const photoBlock=row.photo?"<img src='"+row.photo+"' alt='' onclick=\"window.open('"+row.photo+"','_blank')\" class='item-photo'>":  "<div class='item-photo-empty'></div>";
 
-      // ── ДЕСКТОП: radio-кнопки (аналог мобильного) ──
       let selDesktop="";
       if(row.allOptions.length>1){
         selDesktop="<div class='alt-options-desktop desktop-block'>";
@@ -2276,10 +2263,9 @@
         });
         selDesktop+="</div>";
       }
-      const chkDesktop=row.editable?"<span class='desktop-only'><input type='checkbox' class='row-enable row-enable-desktop'"+(row.enabled?" checked":"")+"></span>":"";
+      const chkDesktop=row.editable?"<span class='desktop-only'><input type='checkbox' class='row-enable row-enable-desktop'"+(row.enabled?" checked":"")+" ></span>":"";
       const delDesktop=row.editable?"<button class='delete-row desktop-only' title='Удалить'>✕</button>":"";
 
-      // ── МОБИЛЕ: radio + toggle + кнопка Удалить ──
       let radioMobile="";
       if(row.allOptions.length>1){
         radioMobile="<div class='alt-options-mobile mobile-only'>";
@@ -2291,7 +2277,7 @@
         radioMobile+="</div>";
       }
       const toggleMobile=row.editable
-        ?"<label class='toggle mobile-only'><input type='checkbox' class='row-enable row-enable-mobile'"+(row.enabled?" checked":"")+"><span class='toggle-slider'></span></label>"
+        ?"<label class='toggle mobile-only'><input type='checkbox' class='row-enable row-enable-mobile'"+(row.enabled?" checked":"")+" ><span class='toggle-slider'></span></label>"
         :"";
       const delMobile=row.editable?"<button class='delete-row-text mobile-only'>Удалить</button>":"";
       const rowActionsMobile=row.editable?"<div class='row-actions-mobile mobile-only'>"+toggleMobile+delMobile+"</div>":"";
@@ -2310,11 +2296,9 @@
       tbody.appendChild(tr);
     });
 
-    // Обновляем итоги
     document.getElementById("totalBase").textContent=fmt(totalBase)+" BYN";
     if (document.getElementById("installmentEnabled").checked) calcInstallment();
-    const disc=totalBase-totalDiscount;
-    const finalTotal = discountActive ? disc : totalBase;
+    const finalTotal = discountActive ? (totalBase - totalDiscount) : totalBase;
     document.getElementById("totalSum").innerHTML=fmt(finalTotal)+" <span style='font-size:14px;font-weight:500;color:var(--text-muted)'>BYN</span>";
 
     const discRow=document.getElementById("discountRow");
@@ -2323,12 +2307,11 @@
       else{discRow.style.display="none";}
     }
 
-    // Привязка событий
+    // события
     tbody.querySelectorAll(".row-enable").forEach(chk=>{
       const tr=chk.closest("tr"); const i=parseInt(tr.getAttribute("data-index"));
       chk.addEventListener("change",()=>{
         currentEstimateRows[i].enabled=chk.checked;
-        // синхронизируем оба чекбокса (desktop + mobile)
         tr.querySelectorAll(".row-enable").forEach(c=>c.checked=chk.checked);
         if(!chk.checked) tr.classList.add("disabled-row"); else tr.classList.remove("disabled-row");
         renderEstimateTable();
@@ -2350,10 +2333,6 @@
       const i=parseInt(btn.closest("tr").getAttribute("data-index"));
       btn.addEventListener("click",()=>{currentEstimateRows.splice(i,1);renderEstimateTable();});
     });
-    tbody.querySelectorAll(".alt-select").forEach(sel=>{
-      const i=parseInt(sel.closest("tr").getAttribute("data-index"));
-      sel.addEventListener("change",()=>{currentEstimateRows[i].selectedIndex=parseInt(sel.value);renderEstimateTable();});
-    });
     tbody.querySelectorAll(".radio-alt, .radio-alt-desktop").forEach(radio=>{
       const i=parseInt(radio.closest("tr").getAttribute("data-index"));
       radio.addEventListener("change",()=>{currentEstimateRows[i].selectedIndex=parseInt(radio.value);renderEstimateTable();});
@@ -2370,7 +2349,6 @@
     });
   }
 
-  
   function initEstimate(){
     currentEstimateRows=[];
     estimateItems.forEach(item=>{
@@ -2379,16 +2357,12 @@
     renderEstimateTable();
   }
 
-  // ── STICKY DISCOUNT BAR + TOTALS ──
-  // discount-bar: sticky под шапкой (top = headerH)
-  // totals: sticky под discount-bar (top = headerH + discBarH)
+  // ── STICKY ──
   function setupStickyInteraction(){
     const header  = document.querySelector("header");
     const discBar = document.getElementById("discountBar");
-
     function updateTops(){
-      const headerH  = header.offsetHeight;
-      discBar.style.top = headerH + "px";
+      discBar.style.top = header.offsetHeight + "px";
     }
     updateTops();
     window.addEventListener("resize", updateTops, {passive:true});
@@ -2408,6 +2382,7 @@
   document.getElementById("infoBtn").addEventListener("click",()=>document.getElementById("deliveryModal").style.display="flex");
   document.getElementById("closeModal").addEventListener("click",()=>document.getElementById("deliveryModal").style.display="none");
   document.getElementById("closeInfoModal").addEventListener("click",()=>document.getElementById("infoModal").style.display="none");
+
   document.getElementById("orderBtn").addEventListener("click", () => {
     const confirmed = currentEstimateRows
       .filter(r => r.enabled)
@@ -2418,10 +2393,8 @@
     const total = confirmed.reduce((s, r) => s + r.qty * r.price, 0);
     const instEnabled = document.getElementById("installmentEnabled").checked;
 
-    // Обновляем попап
     document.getElementById("confirmOrderTotal").textContent = fmt(total) + " BYN";
 
-    // Показываем или скрываем блок рассрочки в попапе
     const instBlock = document.getElementById("confirmInstBlock");
     if (instEnabled) {
       const noDown = document.getElementById("noDownPayment").checked;
@@ -2442,10 +2415,7 @@
 
     function doConfirm(paymentType) {
       document.getElementById("confirmOrderModal").style.display = "none";
-      const orderData = {
-        items: confirmed,
-        paymentType: paymentType
-      };
+      const orderData = { items: confirmed, paymentType: paymentType };
       if (instEnabled && paymentType === "installment") {
         const noDown = document.getElementById("noDownPayment").checked;
         orderData.installment = {
@@ -2473,7 +2443,7 @@
     document.getElementById("confirmInstBtn").onclick  = () => doConfirm("installment");
   });
 
-  // ── INSTALLMENT CALCULATOR ──
+  // ── INSTALLMENT ──
   let installmentMonths = 3;
 
   function calcInstallment() {
@@ -2489,14 +2459,11 @@
     document.getElementById("installmentBody").style.display = this.checked ? "block" : "none";
     if (this.checked) calcInstallment();
   });
-
   document.getElementById("noDownPayment").addEventListener("change", function() {
     document.getElementById("downPaymentRow").style.display = this.checked ? "none" : "flex";
     calcInstallment();
   });
-
   document.getElementById("downPaymentAmt").addEventListener("input", calcInstallment);
-
   document.querySelectorAll(".inst-month-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".inst-month-btn").forEach(b => b.classList.remove("active"));
@@ -2533,10 +2500,8 @@
     const blob = new Blob([csv], { type: "text/tab-separated-values;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = "smeta_lazio.xls";
-    document.body.appendChild(a);
-    a.click();
+    a.href = url; a.download = "smeta_lazio.xls";
+    document.body.appendChild(a); a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     window.scrollTo({top: 0, behavior: "smooth"});
@@ -2565,9 +2530,6 @@
   initEstimate();
   setupStickyInteraction();
   renderReviews();
-
-
-  // popup запускаем после рендера товаров
   requestAnimationFrame(()=>setupManagerPopup());
 
   // ── PRODUCT POPUP ADD BTN ──
@@ -2580,9 +2542,9 @@
     document.getElementById("ppAddBtn").disabled = true;
     document.getElementById("ppAddBtn").style.opacity = "0.6";
     setTimeout(()=>document.getElementById("productPopup").style.display="none", 800);
-    // Also update the card button
-    const cardBtns = document.querySelectorAll(".add-to-est");
-    cardBtns.forEach(btn => { if(parseInt(btn.dataset.idx)===idx){ btn.textContent="✓ Добавлено"; btn.disabled=true; btn.style.opacity="0.6"; }});
+    document.querySelectorAll(".add-to-est").forEach(btn => {
+      if(parseInt(btn.dataset.idx)===idx){ btn.textContent="✓ Добавлено"; btn.disabled=true; btn.style.opacity="0.6"; }
+    });
   });
 
   // ── REVIEWS SWIPE ──
@@ -2596,15 +2558,12 @@
       const perPage = getReviewsPerPage();
       const total = Math.ceil(reviewsData.length / perPage);
       if (Math.abs(diff) > 40) {
-        reviewsPage = diff > 0
-          ? Math.min(reviewsPage + 1, total - 1)
-          : Math.max(reviewsPage - 1, 0);
+        reviewsPage = diff > 0 ? Math.min(reviewsPage+1,total-1) : Math.max(reviewsPage-1,0);
         updateReviewsPos();
       }
     }, {passive:true});
   })();
 
-  // Close popup on backdrop click
   document.getElementById("productPopup").addEventListener("click", e => {
     if (e.target === document.getElementById("productPopup"))
       document.getElementById("productPopup").style.display = "none";
@@ -2612,10 +2571,10 @@
 
   // ── COMPANY COUNTERS ──
   const countersData = [
-    { value: 11,   suffix: "+",   label: "лет на рынке" },
-    { value: 1200, suffix: "+",   label: "реализованных проектов" },
+    { value: 11,   suffix: "+",    label: "лет на рынке" },
+    { value: 1200, suffix: "+",    label: "реализованных проектов" },
     { value: 5,    suffix: " лет", label: "гарантия на монтаж" },
-    { value: 98,   suffix: "%",   label: "довольных клиентов" }
+    { value: 98,   suffix: "%",    label: "довольных клиентов" }
   ];
 
   function renderCounters() {
@@ -2672,29 +2631,13 @@
 
   renderCounters();
 
-
   // ── FAQ ──
   const faqData = [
-    {
-      q: "Какие сроки изготовления и монтажа?",
-      a: "Стандартный срок изготовления составляет 10–14 рабочих дней с момента замера и подписания договора. Монтаж занимает 1–2 дня в зависимости от объёма работ. Точные сроки согласовываются с менеджером индивидуально."
-    },
-    {
-      q: "Есть ли гарантия на продукцию и монтаж?",
-      a: "Да. На все изделия предоставляется гарантия производителя — от 2 до 5 лет в зависимости от серии. На выполненный нами монтаж — 5 лет. Все гарантийные случаи решаем оперативно, без бюрократии."
-    },
-    {
-      q: "Возможен ли монтаж в уже отделанном помещении?",
-      a: "Да, мы работаем как в ремонтируемых помещениях, так и в готовых интерьерах. Наши мастера устанавливают скрытые двери и перегородки с минимальным вмешательством в существующую отделку. При необходимости — выполним восстановительные штукатурные работы."
-    },
-    {
-      q: "Как происходит оплата?",
-      a: "Оплата в два этапа: 50% предоплата при заключении договора, оставшиеся 50% — после завершения монтажа. Доступна рассрочка на 3, 6, 12 или 24 месяца — см. калькулятор в смете."
-    },
-    {
-      q: "Можно ли заказать нестандартные размеры?",
-      a: "Все изделия изготавливаются по индивидуальным размерам. Проёмы нестандартной высоты, ширины, арочные и радиусные конфигурации — всё это в рамках нашего производства. Замерщик выедет бесплатно в удобное для вас время."
-    }
+    { q: "Какие сроки изготовления и монтажа?", a: "Стандартный срок изготовления составляет 10–14 рабочих дней с момента замера и подписания договора. Монтаж занимает 1–2 дня в зависимости от объёма работ. Точные сроки согласовываются с менеджером индивидуально." },
+    { q: "Есть ли гарантия на продукцию и монтаж?", a: "Да. На все изделия предоставляется гарантия производителя — от 2 до 5 лет в зависимости от серии. На выполненный нами монтаж — 5 лет. Все гарантийные случаи решаем оперативно, без бюрократии." },
+    { q: "Возможен ли монтаж в уже отделанном помещении?", a: "Да, мы работаем как в ремонтируемых помещениях, так и в готовых интерьерах. Наши мастера устанавливают скрытые двери и перегородки с минимальным вмешательством в существующую отделку. При необходимости — выполним восстановительные штукатурные работы." },
+    { q: "Как происходит оплата?", a: "Оплата в два этапа: 50% предоплата при заключении договора, оставшиеся 50% — после завершения монтажа. Доступна рассрочка на 3, 6, 12 или 24 месяца — см. калькулятор в смете." },
+    { q: "Можно ли заказать нестандартные размеры?", a: "Все изделия изготавливаются по индивидуальным размерам. Проёмы нестандартной высоты, ширины, арочные и радиусные конфигурации — всё это в рамках нашего производства. Замерщик выедет бесплатно в удобное для вас время." }
   ];
 
   function renderFaq() {
@@ -2717,7 +2660,6 @@
         "</div>";
       list.appendChild(el);
     });
-
     list.querySelectorAll(".faq-question").forEach(btn => {
       btn.addEventListener("click", () => {
         const parentItem = btn.parentElement;
@@ -2736,34 +2678,13 @@
 
   renderFaq();
 
-
   // ── STEPS ──
   const stepsData = [
-    {
-      icon: "📞",
-      title: "Заявка и консультация",
-      desc: "Оставляете заявку или звоните. Менеджер связывается в течение 30 минут, выясняет задачу и бюджет."
-    },
-    {
-      icon: "📏",
-      title: "Бесплатный замер",
-      desc: "Выезжаем на объект в удобное время. Замерщик фиксирует все проёмы и особенности помещения."
-    },
-    {
-      icon: "🎨",
-      title: "Дизайн и расчёт",
-      desc: "Готовим визуализацию и точную смету. Согласовываем материалы, цвет и конфигурацию изделий."
-    },
-    {
-      icon: "🏭",
-      title: "Производство",
-      desc: "Изготавливаем изделия на собственном производстве. Стандартный срок — 10–14 рабочих дней."
-    },
-    {
-      icon: "🔧",
-      title: "Монтаж",
-      desc: "Монтажная бригада устанавливает и регулирует изделия. Убираем за собой, вы принимаете результат."
-    }
+    { icon: "📞", title: "Заявка и консультация", desc: "Оставляете заявку или звоните. Менеджер связывается в течение 30 минут, выясняет задачу и бюджет." },
+    { icon: "📏", title: "Бесплатный замер", desc: "Выезжаем на объект в удобное время. Замерщик фиксирует все проёмы и особенности помещения." },
+    { icon: "🎨", title: "Дизайн и расчёт", desc: "Готовим визуализацию и точную смету. Согласовываем материалы, цвет и конфигурацию изделий." },
+    { icon: "🏭", title: "Производство", desc: "Изготавливаем изделия на собственном производстве. Стандартный срок — 10–14 рабочих дней." },
+    { icon: "🔧", title: "Монтаж", desc: "Монтажная бригада устанавливает и регулирует изделия. Убираем за собой, вы принимаете результат." }
   ];
 
   function renderSteps() {
@@ -2786,17 +2707,12 @@
 
   renderSteps();
 
-
   // ── CTA ──
   (function() {
     const orderBtn = document.getElementById("ctaOrderBtn");
     const callBtn  = document.getElementById("ctaCallBtn");
-    if (orderBtn) orderBtn.addEventListener("click", () => {
-      document.getElementById("orderBtn").click();
-    });
-    if (callBtn) callBtn.addEventListener("click", () => {
-      window.location.href = "tel:" + managerPhoneNumber;
-    });
+    if (orderBtn) orderBtn.addEventListener("click", () => document.getElementById("orderBtn").click());
+    if (callBtn)  callBtn.addEventListener("click",  () => window.location.href = "tel:" + managerPhoneNumber);
   })();
 
 </script>
